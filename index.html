@@ -3031,10 +3031,11 @@ const SB_URL = 'https://rpylstntmrszrmbwyukw.supabase.co', SB_KEY = 'sb_publisha
 async function sbRoom() {
   if (SB_URL.startsWith('/*')) return null;
   const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
-  const sb = createClient(SB_URL, SB_KEY, { realtime: { params: { eventsPerSecond: 20 } } });
   const myId = Math.random().toString(36).slice(2, 10);
   return {
     async join(name) {
+      // a fresh connection per lobby so leaving and re-joining never trips over the old channel
+      const sb = createClient(SB_URL, SB_KEY, { realtime: { params: { eventsPerSecond: 20 } }, auth: { persistSession: false, autoRefreshToken: false } });
       const peers = new Map(); let mine = null, lastSend = 0, pend = null, subs = [];
       const ch = sb.channel(name, { config: { broadcast: { self: false } } });
       const emit = (changed, left) => { const all = list(); for (const f of subs) f.cb({ peers: all, changed, left }); };
@@ -3043,9 +3044,11 @@ async function sbRoom() {
         if (!m || !m.id || m.id === myId) return;
         if (m.bye) { if (peers.delete(m.id)) emit([], [{ peer: m.id }]); return; }
         const isNew = !peers.has(m.id); peers.set(m.id, { s: m.s, t: Date.now() });
+        if (isNew && mine) setTimeout(send, 50 + Math.random() * 150);   // say hi back so the new rider sees us right away
         if (isNew || (m.s && m.s.rc)) emit([{ peer: m.id }], []);
       });
       // drop riders we have not heard from in 5 s
+      const beat = setInterval(() => { if (mine && performance.now() - lastSend > 1400) send(); }, 1500);   // heartbeat while sitting in the menu
       const sweep = setInterval(() => { const gone = []; for (const [id, v] of peers) if (Date.now() - v.t > 5000) { peers.delete(id); gone.push({ peer: id }); } if (gone.length) emit([], gone); }, 1000);
       await new Promise((res, rej) => ch.subscribe(st => { if (st === 'SUBSCRIBED') res(); else if (st === 'CHANNEL_ERROR' || st === 'TIMED_OUT') rej({ code: st.toLowerCase() }); }));
       const send = () => { lastSend = performance.now(); pend = null; ch.send({ type: 'broadcast', event: 'st', payload: { id: myId, s: mine } }); };
@@ -3053,7 +3056,7 @@ async function sbRoom() {
         presence(s) { mine = s; const now = performance.now(); if (now - lastSend > 110) send(); else if (!pend) pend = setTimeout(send, 110 - (now - lastSend)); return Promise.resolve(); },
         peers: list,
         onPeers(cb, err) { const o = { cb }; subs.push(o); return () => { subs = subs.filter(x => x !== o); }; },
-        async leave() { clearInterval(sweep); try { await ch.send({ type: 'broadcast', event: 'st', payload: { id: myId, bye: 1 } }); } catch (e) { } await sb.removeChannel(ch); },
+        async leave() { clearInterval(sweep); clearInterval(beat); try { await ch.send({ type: 'broadcast', event: 'st', payload: { id: myId, bye: 1 } }); } catch (e) { } await sb.removeChannel(ch); try { sb.realtime.disconnect(); } catch (e) { } },
       };
     }
   };
